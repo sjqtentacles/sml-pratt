@@ -61,7 +61,9 @@ sig
      real token stream is exhausted (so grammars need not append an
      explicit end marker to their own token lists); `isEOF` recognizes it
      (and would also recognize any other tokens the grammar wants treated
-     as "end of input", e.g. a lexer-produced EOF token). `lbp` gives an
+     as "end of input", e.g. a lexer-produced EOF token). `isEOF eof` must
+     be true: running off the end of the token list with a grammar where it
+     is not raises ParseError. `lbp` gives an
      infix/postfix token's left binding power; 0 means "this token is
      never infix, stop parsing here". `nud` is the prefix parselet invoked
      on the token that starts an expression; `led` is the infix/postfix
@@ -82,7 +84,8 @@ sig
 
   (* parseWith grammar tokens: run Pratt's algorithm over `tokens` using
      `grammar`, requiring the WHOLE input to be consumed as one
-     expression (raises ParseError if trailing tokens remain). This is
+     expression (raises ParseError if trailing tokens remain; tokens that
+     satisfy `isEOF` may follow it, but nothing after them). This is
      the entire generic engine; everything below is arithmetic-specific
      scaffolding built on top of it. *)
   val parseWith : ('tok, 'ast) grammar -> 'tok list -> 'ast
@@ -107,14 +110,16 @@ sig
     | Ternary of ast * ast * ast
     | Call of string * ast list
 
-  (* Raised by `tokenize` on an unrecognized character or a malformed
-     numeric literal. *)
+  (* Raised by `tokenize` on an unrecognized character or a numeric
+     literal above 2147483647 (2^31 - 1, under every compiler). *)
   exception LexError of string
 
   (* Raised by `eval`/`evalWith`/`evalString` on an unbound variable (only
      `eval`/`evalString`, which use an empty environment), a call to an
-     unknown function or with the wrong number of arguments, or `^` with
-     a negative exponent (integer exponentiation only). *)
+     unknown function or with the wrong number of arguments, `^` with
+     a negative exponent (integer exponentiation only), division by zero,
+     or any value outside the 32-bit signed range [-2^31, 2^31 - 1]
+     ("integer overflow", under every compiler). *)
   exception EvalError of string
 
   (* The arithmetic grammar as a first-class `grammar` value -- literally
@@ -126,7 +131,7 @@ sig
      `parseWith` synthesizes one from running off the end of the list).
      Skips ASCII whitespace (space, tab, CR, LF). Multi-digit integer
      literals; identifiers are `[A-Za-z_][A-Za-z0-9_]*`. Raises LexError
-     on any other character. *)
+     on any other character or an out-of-range literal. *)
   val tokenize : string -> token list
 
   (* parse tokens = parseWith arithGrammar tokens. *)

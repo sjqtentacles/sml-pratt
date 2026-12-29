@@ -124,6 +124,48 @@ struct
       val () = checkRaises "evalString: negative exponent raises EvalError"
                  (fn () => P.evalString "2 ^ -1")
 
+      val () = section "integer range is 32-bit under every compiler"
+      fun lexErr s = (ignore (P.tokenize s); false) handle P.LexError _ => true | _ => false
+      fun evalErr s = (ignore (P.evalString s); false) handle P.EvalError _ => true | _ => false
+      fun parseErr f = (ignore (f () : P.ast); false) handle P.ParseError _ => true | _ => false
+      val () = checkEq "tokenize 2147483647 (largest literal, leading zeros allowed)"
+                 ([P.NUM 2147483647, P.NUM 2147483647], P.tokenize "2147483647 0002147483647")
+      val () = check "tokenize 2147483648 raises LexError" (lexErr "2147483648")
+      val () = check "tokenize 99999999999999999999 raises LexError" (lexErr "99999999999999999999")
+      val () = checkInt "2147483646 + 1 = 2147483647" (2147483647, P.evalString "2147483646 + 1")
+      val () = check "2147483647 + 1 raises EvalError" (evalErr "2147483647 + 1")
+      val () = checkInt "-2147483647 - 1 = -2147483648" (~2147483648, P.evalString "-2147483647 - 1")
+      val () = check "-2147483647 - 2 raises EvalError" (evalErr "-2147483647 - 2")
+      val () = check "65536 * 32768 raises EvalError" (evalErr "65536 * 32768")
+      val () = check "negating -2^31 raises EvalError" (evalErr "-(-2147483647 - 1)")
+      val () = check "abs(-2^31) raises EvalError" (evalErr "abs(-2147483647 - 1)")
+      val () = check "-2^31 / -1 raises EvalError" (evalErr "(-2147483647 - 1) / (-1)")
+      val () = checkInt "2 ^ 30 = 1073741824" (1073741824, P.evalString "2 ^ 30")
+      val () = check "2 ^ 31 raises EvalError" (evalErr "2 ^ 31")
+      val () = checkInt "(-2) ^ 31 = -2147483648" (~2147483648, P.evalString "(-2) ^ 31")
+      val () = checkInt "3 ^ 19 = 1162261467 (odd exponent)" (1162261467, P.evalString "3 ^ 19")
+      val () = checkInt "0 ^ 0 = 1" (1, P.evalString "0 ^ 0")
+      val () = check "1 / 0 raises EvalError" (evalErr "1 / 0")
+
+      val () = section "whole input is consumed; no trailing comma"
+      val () = check "tokens after an explicit EOF raise ParseError"
+                 (parseErr (fn () => P.parse [P.NUM 1, P.EOF, P.PLUS, P.NUM 2]))
+      val () = checkEq "trailing EOF tokens are accepted"
+                 (P.Num 1, P.parse [P.NUM 1, P.EOF, P.EOF])
+      (* `led` gives up after 100 steps so that this check fails instead of
+         looping if the engine ever keeps feeding it the end token. *)
+      val steps = ref 0
+      val badGrammar =
+        { eof = P.PLUS, isEOF = fn t => t = P.EOF, lbp = fn _ => 1,
+          nud = fn _ => fn _ => P.Num 0,
+          led = fn _ => fn left => fn _ =>
+            (steps := !steps + 1; if !steps > 100 then raise Fail "loop" else left) }
+      val () = check "a grammar whose isEOF rejects its eof raises ParseError"
+                 (parseErr (fn () => P.parseWith badGrammar [P.NUM 1]))
+      val () = check "f(1,) raises ParseError" (parseErr (fn () => P.parseString "f(1,)"))
+      val () = check "max(1,2,) raises ParseError" (parseErr (fn () => P.parseString "max(1,2,)"))
+      val () = checkEq "f() still parses" (P.Call ("f", []), P.parseString "f()")
+
       val () = section "division truncates toward zero (Int.quot, not SML div)"
       val () = checkInt "7 / 2 = 3" (3, P.evalString "7 / 2")
       val () = checkInt "-7 / 2 = -3 (truncation toward zero, not floor -4)"
