@@ -35,6 +35,12 @@ languages disagree): it binds **looser than `^`** but **tighter than `* /`**.
 So `-2 ^ 2` = `-(2 ^ 2)` = `-4` (matching Python's `-2 ** 2 == -4` and most
 graphing calculators), while `-2 * 3` = `(-2) * 3` = `-6`.
 
+## Integer range
+
+Arithmetic is 32-bit signed under every compiler. A literal above 2147483647
+raises `LexError`; any value outside [-2147483648, 2147483647], including an
+intermediate one, raises `EvalError`, as does division by zero.
+
 ## API
 
 ```sml
@@ -165,14 +171,14 @@ examples/
   demo.sml     precedence, unary minus, ternary, calls, error handling
 test/
   harness.sml  shared assertion harness
-  test.sml     44 checks: precedence/assoc, AST shape, lexer, errors
+  test.sml     67 checks: precedence/assoc, AST shape, lexer, errors
   entry.sml / main.sml
 tools/polybuild Poly/ML build wrapper
 ```
 
 ## Tests
 
-44 deterministic checks, hand-derived from standard arithmetic convention
+67 deterministic checks, hand-derived from standard arithmetic convention
 (the same taught in any algebra course; cross-checked against Python's
 operator precedence for the unary-minus-vs-`^` convention). Covered:
 
@@ -197,6 +203,10 @@ operator precedence for the unary-minus-vs-`^` convention). Covered:
 - **Error handling**: dangling operator, trailing tokens after a complete
   expression, unclosed paren, missing `:` in a ternary, calling a
   non-identifier, unknown function, wrong arity, negative exponent.
+- **Integer range**: literals, every intermediate value and results at the
+  edges of the 32-bit signed range, overflow, division by zero.
+- **Whole input / call syntax**: tokens after an explicit `EOF`, a grammar
+  whose `isEOF` rejects its own `eof`, trailing commas.
 - **Division truncates toward zero** (`Int.quot`, not SML's own `div`,
   which floors toward negative infinity for mixed signs): `-7 / 2 = -3`,
   not `-4`.

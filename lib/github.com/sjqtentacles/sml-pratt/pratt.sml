@@ -21,15 +21,20 @@ struct
   (* The engine: a single polymorphic `expr` recursion threading a
      mutable ref-cell token-list cursor. Consuming past the end of the
      token list yields `#eof g` forever (so grammars' token lists need no
-     explicit terminator). *)
+     explicit terminator). That only terminates if `isEOF` recognizes
+     `#eof g`, so a grammar where it does not is rejected at that point. *)
   fun parseWith (g : ('tok, 'ast) grammar) (tokens : 'tok list) : 'ast =
     let
       val toks = ref tokens
 
-      fun rawPeek () = case !toks of [] => #eof g | t :: _ => t
+      fun endToken () =
+        if #isEOF g (#eof g) then #eof g
+        else raise ParseError "bad grammar: isEOF does not recognize eof"
+
+      fun rawPeek () = case !toks of [] => endToken () | t :: _ => t
       fun rawAdvance () =
         case !toks of
-            [] => #eof g
+            [] => endToken ()
           | t :: rest => (toks := rest; t)
 
       fun expr rbp =
@@ -50,7 +55,7 @@ struct
 
       val result = expr 0
     in
-      if #isEOF g (rawPeek ()) then result
+      if List.all (#isEOF g) (!toks) then result
       else raise ParseError "unexpected trailing tokens after a complete expression"
     end
 
@@ -135,18 +140,19 @@ struct
               case left of
                   Var n => n
                 | _ => raise ParseError "call target must be an identifier"
+            fun args1 () =
+              let
+                val a = #expr cur 0
+              in
+                case #advance cur () of
+                    COMMA => a :: args1 ()
+                  | RPAREN => [a]
+                  | _ => raise ParseError "expected ',' or ')' in call argument list"
+              end
             fun args () =
               case #peek cur () of
                   RPAREN => (ignore (#advance cur ()); [])
-                | _ =>
-                    let
-                      val a = #expr cur 0
-                    in
-                      case #advance cur () of
-                          COMMA => a :: args ()
-                        | RPAREN => [a]
-                        | _ => raise ParseError "expected ',' or ')' in call argument list"
-                    end
+                | _ => args1 ()
           in
             Call (name, args ())
           end
@@ -165,6 +171,18 @@ struct
   fun isAlnum c = isAlpha c orelse isDigit c
   fun isSpace c = c = #" " orelse c = #"\t" orelse c = #"\n" orelse c = #"\r"
 
+  (* Literals are limited to 2^31 - 1 whatever the compiler's `int` width,
+     so that MLton and Poly/ML accept the same inputs. *)
+  fun literal digits =
+    let
+      val sig0 = Substring.string (Substring.dropl (fn c => c = #"0") (Substring.full digits))
+      val fits = size sig0 < 10 orelse (size sig0 = 10 andalso sig0 <= "2147483647")
+      fun tooBig () = raise LexError ("numeric literal out of range: " ^ digits)
+    in
+      if not fits then tooBig ()
+      else case Int.fromString digits of SOME v => v | NONE => tooBig ()
+    end
+
   fun tokenize s =
     let
       val n = size s
@@ -179,9 +197,7 @@ struct
                 val j = scanWhile isDigit (i + 1)
                 val numStr = String.substring (s, i, j - i)
               in
-                case Int.fromString numStr of
-                    SOME v => NUM v :: go j
-                  | NONE => raise LexError ("malformed numeric literal: " ^ numStr)
+                NUM (literal numStr) :: go j
               end
             else if isAlpha c then
               let val j = scanWhile isAlnum (i + 1)
@@ -208,30 +224,60 @@ struct
 
   (* ---- evaluator ------------------------------------------------------ *)
 
+  (* Every intermediate value is an IntInf checked against the 32-bit
+     signed range, so results (and failures) do not depend on the
+     compiler's `int` width. *)
+  val maxVal = IntInf.fromInt 2147483647
+  val minVal = IntInf.- (IntInf.~ maxVal, IntInf.fromInt 1)
+  val zero = IntInf.fromInt 0
+
+  fun check (v : IntInf.int) =
+    if IntInf.< (v, minVal) orelse IntInf.> (v, maxVal)
+    then raise EvalError "integer overflow"
+    else v
+
+  (* Square-and-multiply: at most 31 checked squarings, so a power that
+     overflows is detected at once however large its exponent. *)
   fun intPow base exp =
     if exp < 0 then raise EvalError "negative exponent"
-    else if exp = 0 then 1
-    else base * intPow base (exp - 1)
+    else if exp = 0 then IntInf.fromInt 1
+    else
+      let
+        val half = intPow base (exp div 2)
+        val sq = check (IntInf.* (half, half))
+      in
+        if exp mod 2 = 1 then check (IntInf.* (sq, base)) else sq
+      end
+
+  fun quot (a, b) =
+    if b = zero then raise EvalError "division by zero"
+    else check (IntInf.quot (a, b))
 
   fun builtin name args =
     case (name, args) of
-        ("max", [a, b]) => if a >= b then a else b
-      | ("min", [a, b]) => if a <= b then a else b
-      | ("abs", [a]) => if a < 0 then ~a else a
+        ("max", [a, b]) => IntInf.max (a, b)
+      | ("min", [a, b]) => IntInf.min (a, b)
+      | ("abs", [a]) => check (IntInf.abs a)
       | _ => raise EvalError ("unknown function or wrong arity: " ^ name)
 
   fun evalWith env a =
-    case a of
-        Num n => n
-      | Var x => env x
-      | Neg e => ~ (evalWith env e)
-      | Bin (Add, l, r) => evalWith env l + evalWith env r
-      | Bin (Sub, l, r) => evalWith env l - evalWith env r
-      | Bin (Mul, l, r) => evalWith env l * evalWith env r
-      | Bin (Div, l, r) => Int.quot (evalWith env l, evalWith env r)
-      | Bin (Pow, l, r) => intPow (evalWith env l) (evalWith env r)
-      | Ternary (c, t, f) => if evalWith env c <> 0 then evalWith env t else evalWith env f
-      | Call (name, callArgs) => builtin name (List.map (evalWith env) callArgs)
+    let
+      fun ev a =
+        case a of
+            Num n => check (IntInf.fromInt n)
+          | Var x => check (IntInf.fromInt (env x))
+          | Neg e => check (IntInf.~ (ev e))
+          | Bin (Add, l, r) => check (IntInf.+ (ev l, ev r))
+          | Bin (Sub, l, r) => check (IntInf.- (ev l, ev r))
+          | Bin (Mul, l, r) => check (IntInf.* (ev l, ev r))
+          | Bin (Div, l, r) => quot (ev l, ev r)
+          | Bin (Pow, l, r) =>
+              let val b = ev l in intPow b (IntInf.toInt (ev r)) end
+          | Ternary (c, t, f) => if ev c <> zero then ev t else ev f
+          | Call (name, callArgs) => builtin name (List.map ev callArgs)
+    in
+      IntInf.toInt (ev a)
+    end
 
   fun eval a = evalWith (fn x => raise EvalError ("unbound variable: " ^ x)) a
 
